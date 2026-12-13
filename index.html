@@ -46,6 +46,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,
 @media(orientation:portrait){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--dim);font-size:clamp(16px,3vmin,24px);padding:20px}
+.err{font-size:clamp(11px,1.6vmin,13px);color:#ffb020;text-align:center;overflow:hidden;max-height:3.2em}
 .foot{font-size:clamp(10px,1.5vmin,12px);color:var(--dim);text-align:center}
 .foot a{color:var(--dim)}
 
@@ -92,6 +93,7 @@ dialog input{width:100%;font-size:16px;padding:10px;border-radius:8px;border:1px
     </div>
   </div>
 
+  <div class="err" id="err" hidden></div>
   <div class="foot">Live ADS-B from <a href="https://airplanes.live" target="_blank" rel="noopener">airplanes.live</a> · routes from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a> · Not for navigation</div>
 </div>
 
@@ -107,15 +109,20 @@ dialog input{width:100%;font-size:16px;padding:10px;border-radius:8px;border:1px
 <script>
 {
 const $ = id => document.getElementById(id);
+// ▼▼ PASTE YOUR CLOUDFLARE WORKER ADDRESS BETWEEN THE QUOTES (e.g. 'https://sky-overhead.yourname.workers.dev')
+//    Leave it empty ('') if this page is hosted on Netlify with the netlify/functions folder.
+const HELPER_URL = '';
+const api = p => HELPER_URL ? HELPER_URL.replace(/\/+$/,'') + '/' + p : p;
+
 const RADIUS_MI = 10, REFRESH_S = 5;
 const S = { lat:null, lon:null, timer:null, routeCache:{}, lastCs:null };
 
 const feeds = [
   (la,lo,nm)=>`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`,
-  (la,lo,nm)=>`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`,
-  (la,lo,nm)=>`https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`
+  (la,lo,nm)=>`https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`,
+  (la,lo,nm)=>`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`
 ];
-const feedNames = ['airplanes.live','adsb.lol','adsb.fi'];
+const feedNames = ['airplanes.live','adsb.fi','adsb.lol'];
 
 const rad = d => d*Math.PI/180, deg = r => r*180/Math.PI;
 const dirs = ['N','NE','E','SE','S','SW','W','NW'];
@@ -160,27 +167,46 @@ async function getJSON(url){
   finally{ clearTimeout(t); }
 }
 
+// The Netlify helper (/api/...) is tried first. If the page is hosted somewhere without it
+// (GitHub Pages), it falls back to asking the feeds directly.
+S.useProxy = true;
 async function tick(){
   if(S.lat==null) return;
   const nm = Math.ceil(RADIUS_MI*0.869)+1;
-  for(let i=0;i<feeds.length;i++){
+  const tries = [];
+  if(S.useProxy) tries.push(['helper', api(`api/flights?lat=${S.lat}&lon=${S.lon}&nm=${nm}`)]);
+  feeds.forEach((f,i)=>tries.push([feedNames[i], f(S.lat,S.lon,nm)]));
+  const errs = [];
+  for(const [name,url] of tries){
     try{
-      const d = await getJSON(feeds[i](S.lat,S.lon,nm));
+      const d = await getJSON(url);
+      if(d.error) throw new Error(d.error+(d.details?' ('+d.details.join('; ')+')':''));
       const list=(d.ac||d.aircraft||[]).filter(a=>a.lat!=null && a.alt_baro!=='ground');
       let best=null;
       for(const a of list){ a._d=distMi(S.lat,S.lon,a.lat,a.lon); if(a._d<=RADIUS_MI && (!best||a._d<best._d)) best=a; }
-      status('Live · '+feedNames[i]+' · '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}),'live');
+      const src = name==='helper' ? (d.source||'helper') : name;
+      status('Live · '+src+' · '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),'live');
+      $('err').hidden=true;
       show(best); return;
-    }catch(e){}
+    }catch(e){
+      // A 404 from the helper means it isn't installed here; stop trying it.
+      if(name==='helper' && /404|Unexpected token|JSON/.test(String(e.message))) S.useProxy=false;
+      errs.push(name+': '+(e.name==='AbortError'?'timed out':e.message==='Failed to fetch'?'blocked by browser (CORS) or network':e.message));
+    }
   }
   status('Can’t reach flight data, retrying…','err');
+  $('err').hidden=false; $('err').textContent='Details: '+errs.join(' · ');
 }
 
 async function route(cs){
   if(!cs) return null;
   if(cs in S.routeCache) return S.routeCache[cs];
-  try{ const d=await getJSON('https://api.adsbdb.com/v0/callsign/'+encodeURIComponent(cs)); S.routeCache[cs]=d?.response?.flightroute||null; }
-  catch(e){ S.routeCache[cs]=null; }
+  let r=null;
+  try{ const d=await getJSON(api('api/route?cs='+encodeURIComponent(cs))); r=d.route; }
+  catch(e){
+    try{ const d=await getJSON('https://api.adsbdb.com/v0/callsign/'+encodeURIComponent(cs)); r=d?.response?.flightroute||null; }catch(e2){}
+  }
+  S.routeCache[cs]=r||null;
   return S.routeCache[cs];
 }
 
