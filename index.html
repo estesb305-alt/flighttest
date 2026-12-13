@@ -111,7 +111,7 @@ dialog input{width:100%;font-size:16px;padding:10px;border-radius:8px;border:1px
 const $ = id => document.getElementById(id);
 // ▼▼ PASTE YOUR CLOUDFLARE WORKER ADDRESS BETWEEN THE QUOTES (e.g. 'https://sky-overhead.yourname.workers.dev')
 //    Leave it empty ('') if this page is hosted on Netlify with the netlify/functions folder.
-const HELPER_URL = '';
+const HELPER_URL = 'sky-overhead.estes-b305.workers.dev';
 const api = p => HELPER_URL ? HELPER_URL.replace(/\/+$/,'') + '/' + p : p;
 
 const RADIUS_MI = 10, REFRESH_S = 5;
