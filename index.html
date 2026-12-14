@@ -149,7 +149,7 @@ dialog input{width:100%;font-size:16px;padding:10px;border-radius:10px;border:1p
 const $ = id => document.getElementById(id);
 // ▼▼ PASTE YOUR CLOUDFLARE WORKER ADDRESS BETWEEN THE QUOTES (e.g. 'https://sky-overhead.yourname.workers.dev')
 //    Leave it empty ('') if this page is hosted on Netlify with the netlify/functions folder.
-const HELPER_URL = 'sky-overhead.estes-b305.workers.dev';
+const HELPER_URL = '';
 const api = p => HELPER_URL ? HELPER_URL.replace(/\/+$/,'') + '/' + p : p;
 
 const RADIUS_MI = 10, REFRESH_S = 1;   // seconds between updates
@@ -199,9 +199,15 @@ $('save').addEventListener('click',()=>{
 });
 
 // ---------- data ----------
-async function getJSON(url){
-  const c=new AbortController(), t=setTimeout(()=>c.abort(),8000);
-  try{ const r=await fetch(url,{signal:c.signal,cache:'no-store'}); if(!r.ok) throw new Error(r.status); return await r.json(); }
+async function getJSON(url, ms=8000){
+  const c=new AbortController(), t=setTimeout(()=>c.abort(),ms);
+  try{
+    const r=await fetch(url,{signal:c.signal,cache:'no-store'});
+    const text=await r.text(); let d=null; try{ d=JSON.parse(text); }catch(e){}
+    if(!r.ok) throw new Error(d&&d.error ? d.error+(d.details?' ('+d.details.join('; ')+')':'') : 'HTTP '+r.status);
+    if(d===null) throw new Error('not JSON (is the Worker code deployed?)');
+    return d;
+  }
   finally{ clearTimeout(t); }
 }
 
@@ -213,11 +219,12 @@ async function tick(){
   const nm = Math.ceil(RADIUS_MI*0.869)+1;
   const tries = [];
   if(S.useProxy) tries.push(['helper', api(`api/flights?lat=${S.lat}&lon=${S.lon}&nm=${nm}`)]);
-  feeds.forEach((f,i)=>tries.push([feedNames[i], f(S.lat,S.lon,nm)]));
+  // With a Cloudflare Worker set, only ask the Worker (direct requests are blocked by browsers anyway).
+  if(!HELPER_URL) feeds.forEach((f,i)=>tries.push([feedNames[i], f(S.lat,S.lon,nm)]));
   const errs = [];
   for(const [name,url] of tries){
     try{
-      const d = await getJSON(url);
+      const d = await getJSON(url, name==='helper' ? 15000 : 8000);
       if(d.error) throw new Error(d.error+(d.details?' ('+d.details.join('; ')+')':''));
       const list=(d.ac||d.aircraft||[]).filter(a=>a.lat!=null && a.alt_baro!=='ground');
       let best=null;
@@ -229,7 +236,7 @@ async function tick(){
       return src==='airplanes.live' ? 'ok' : 'backup';
     }catch(e){
       // A 404 from the helper means it isn't installed here; stop trying it.
-      if(name==='helper' && /404|Unexpected token|JSON/.test(String(e.message))) S.useProxy=false;
+      if(name==='helper' && !HELPER_URL && /404|JSON/.test(String(e.message))) S.useProxy=false;
       errs.push(name+': '+(e.name==='AbortError'?'timed out':e.message==='Failed to fetch'?'blocked by browser (CORS) or network':e.message));
     }
   }
